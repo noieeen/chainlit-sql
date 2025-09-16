@@ -1,62 +1,10 @@
 import os
 import chainlit as cl
 from chainlit.data.sql_alchemy import SQLAlchemyDataLayer
-# from chainlit.data.dynamodb import DynamoDBDataLayer
-from chainlit.data.storage_clients.s3 import S3StorageClient
-from typing import Any, Dict, Union
-from chainlit.logger import logger
+from helpers.supabase_storage_client import SupabaseS3StorageClient
 
 
-class SupabaseS3StorageClient(S3StorageClient):
-    """Custom S3StorageClient that generates correct Supabase public URLs"""
-    
-    def __init__(self, bucket: str, supabase_url: str, **kwargs: Any):
-        super().__init__(bucket, **kwargs)
-        self.supabase_url = supabase_url.rstrip('/')
-        logger.info("SupabaseS3StorageClient initialized")
-    
-    def sync_upload_file(
-        self,
-        object_key: str,
-        data: Union[bytes, str],
-        mime: str = "application/octet-stream",
-        overwrite: bool = True,
-        content_disposition: str | None = None,
-    ) -> Dict[str, Any]:
-        try:
-            if content_disposition is not None:
-                self.client.put_object(
-                    Bucket=self.bucket,
-                    Key=object_key,
-                    Body=data,
-                    ContentType=mime,
-                    ContentDisposition=content_disposition,
-                )
-            else:
-                self.client.put_object(
-                    Bucket=self.bucket, Key=object_key, Body=data, ContentType=mime
-                )
-            # Generate correct Supabase public URL
-            url = f"{self.supabase_url}/storage/v1/object/public/{self.bucket}/{object_key}"
-            logger.info(f"SupabaseS3StorageClient generated URL: {url}")
-            return {"object_key": object_key, "url": url}
-        except Exception as e:
-            logger.warning(f"SupabaseS3StorageClient, upload_file error: {e}")
-            return {}
-    
-    def sync_get_read_url(self, object_key: str) -> str:
-        """Generate correct Supabase public URL for reading"""
-        try:
-            url = f"{self.supabase_url}/storage/v1/object/public/{self.bucket}/{object_key}"
-            logger.info(f"SupabaseS3StorageClient get_read_url: {url}")
-            return url
-        except Exception as e:
-            logger.warning(f"SupabaseS3StorageClient, get_read_url error: {e}")
-            return object_key
-    
-    async def get_read_url(self, object_key: str) -> str:
-        """Async version of get_read_url"""
-        return self.sync_get_read_url(object_key)
+from openai import AsyncAzureOpenAI
 
 
 db_conn = os.getenv("DATABASE_URL", "")
@@ -73,8 +21,36 @@ storage_client = SupabaseS3StorageClient(
     aws_access_key_id=aws_access_key,
     aws_secret_access_key=aws_secret_key,
     region_name=aws_region,
-    endpoint_url=aws_endpoint
+    endpoint_url=aws_endpoint,
 )
+
+endpoint = os.getenv("AZURE_OPENAI_API_ENDPOINT")
+model_name = os.getenv("FINE_TUNED_MODEL")
+deployment = model_name
+
+subscription_key = os.getenv("AZURE_OPENAI_API_KEY", "")
+api_version = os.getenv("AZURE_OPENAI_API_VERSION", "")
+
+if not subscription_key:
+    raise RuntimeError("AZURE_OPENAI_API_KEY is not set in environment.")
+
+client = AsyncAzureOpenAI(
+    api_version=api_version,
+    azure_endpoint=endpoint,
+    api_key=subscription_key,
+)
+# Instrument the OpenAI client
+cl.instrument_openai()
+
+
+settings = {
+    "temperature": 0,
+    "max_tokens": 500,
+    "top_p": 1,
+    "frequency_penalty": 0,
+    "presence_penalty": 0,
+    "stop": ["```"],
+}
 
 
 @cl.data_layer
@@ -109,18 +85,41 @@ async def tool():
 
 @cl.on_message  # this function will be called every time a user inputs a message in the UI
 async def main(message: cl.Message):
-    """
-    This function is called every time a user inputs a message in the UI.
-    It sends back an intermediate response from the tool, followed by the final answer.
+    # """
+    # This function is called every time a user inputs a message in the UI.
+    # It sends back an intermediate response from the tool, followed by the final answer.
 
-    Args:
-        message: The user's message.
+    # Args:
+    #     message: The user's message.
 
-    Returns:
-        None.
-    """
+    # Returns:
+    #     None.
+    # """
+
+    response = await client.chat.completions.create(
+        model=deployment,
+        messages=[
+            {
+                "content": (
+                    "You are a SQL expert who translates natural-language questions (TH/EN) into safe, executable SQL for the given CRM schema.\n"
+                    "Output only the SQL string with no explanations.\n"
+                    "Safety: Return NO_DATA if unsure. Use only known columns from the provided DDL.\n"
+                    "If about orders/bills and no explicit status filter, add WHERE Order_Status = 9.\n"
+                ),
+                "role": "system",
+            },
+            {"content": message.content, "role": "user"},
+        ],
+        **settings,
+    )
+    # _record_usage(response, started_at=started, label="initial")
+    # sql = (response.choices[0].message.content or "").strip().strip("`")
 
     # Call the tool
-    tool_res = await tool()
+    # tool_res = await tool()
 
-    await cl.Message(content=tool_res).send()
+    resp_content = response.choices[0].message.content
+    if resp_content != "NO_DATA":
+        resp_content = f"```sql\n{resp_content}\n```\n\n"
+
+    await cl.Message(content=resp_content).send()
