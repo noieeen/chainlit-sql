@@ -6,10 +6,33 @@ from helpers.supabase_storage_client import SupabaseS3StorageClient
 
 from openai import AsyncAzureOpenAI
 from mcp import ClientSession
+
+# from fastapi.middleware.cors import CORSMiddleware
+
+
 from dotenv import load_dotenv
 
 # Load environment variables from .env file
 load_dotenv()
+
+# # Get the underlying FastAPI app used by Chainlit.
+# # Works in recent Chainlit versions:
+# from chainlit.server import app as fastapi_app
+#
+# # Determine allowed origins (comma-separated env var works well in App Service)
+# ALLOWED_ORIGINS = [
+#     o.strip()
+#     for o in os.getenv("ALLOWED_ORIGINS", "http://localhost:8000").split(",")
+#     if o.strip()
+# ]
+#
+# fastapi_app.add_middleware(
+#     CORSMiddleware,
+#     allow_origins=["*"],   # e.g. ["https://my-frontend.example.com"]
+#     allow_credentials=True,          # since you’re using cookies/Authorization
+#     allow_methods=["*"],
+#     allow_headers=["*"],             # include Authorization, Content-Type, etc.
+# )
 
 db_conn = os.getenv("DATABASE_URL", "")
 bucket = os.getenv("BUCKET_NAME", "")
@@ -152,8 +175,6 @@ async def call_gpt(query: str):
 
     await msg.send()
     return final_text
-
-
 
 
 @cl.on_message  # this function will be called every time a user inputs a message in the UI

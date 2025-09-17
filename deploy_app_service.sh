@@ -25,6 +25,12 @@ az account set --subscription $SUBSCRIPTION
 az webapp config set -g $RESOURCEGROUP -n $SITENAME \
   --startup-file "python -m chainlit run app.py --host 0.0.0.0 --port 8000"
 
+# CORS (platform-managed)
+# Remove wildcard and set explicit origins; allow credentials
+az webapp cors remove -g $RESOURCEGROUP -n $SITENAME --allowed-origins "*"
+az webapp cors add -g $RESOURCEGROUP -n $SITENAME --allowed-origins $ALLOWED_ORIGINS
+az webapp cors update -g $RESOURCEGROUP -n $SITENAME --allow-credentials true
+
 # Turn on WebSockets (required for live UI updates)
 az webapp config set -g $RESOURCEGROUP -n $SITENAME --web-sockets-enabled true
 
@@ -42,6 +48,7 @@ az webapp config appsettings set -g $RESOURCEGROUP -n $SITENAME --settings \
   AZURE_OPENAI_API_KEY="$AZURE_OPENAI_API_KEY" \
   AZURE_OPENAI_API_VERSION="$AZURE_OPENAI_API_VERSION" \
   FINE_TUNED_MODEL="$FINE_TUNED_MODEL" \
+  ALLOWED_ORIGINS="$ALLOWED_ORIGINS" \
   SCM_DO_BUILD_DURING_DEPLOYMENT=true \
   WEBSITES_PORT=8000
 

@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <head>
+        <meta charset="utf-8"/>
+    </head>
+<body>
+<!-- ... -->
+<script src="http://localhost:8000/copilot/index.js"></script>
+<script>
+    window.addEventListener("chainlit-call-fn", (e) => {
+        const {name, args, callback} = e.detail;
+        callback("You sent: " + args.msg);
+    });
+</script>
+<script>
+    window.mountChainlitWidget({
+        chainlitServer: "http://localhost:8000",
+        accessToken: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpZGVudGlmaWVyIjoiYWRtaW4iLCJtZXRhZGF0YSI6eyJuYW1lIjoiYWRtaW4ifSwiaWF0IjoxNzU4MDkzNzAxLCJuYmYiOjE3NTgwOTM3MDEsImV4cCI6MTc1OTM4OTcwMX0.QxKTRHNI5yWIU62cbuDFnWFsMCrDFMKcDA7xW-_7WDc"
+    });
+</script>
+</body>
+</head>
+<body>
+
+<h1>This is a Heading</h1>
+<p>This is a paragraph.</p>
+
+</body>
+</html>
+
+
