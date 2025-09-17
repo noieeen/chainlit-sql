@@ -1,11 +1,15 @@
 import os
+import json
 import chainlit as cl
 from chainlit.data.sql_alchemy import SQLAlchemyDataLayer
 from helpers.supabase_storage_client import SupabaseS3StorageClient
 
-
 from openai import AsyncAzureOpenAI
+from mcp import ClientSession
+from dotenv import load_dotenv
 
+# Load environment variables from .env file
+load_dotenv()
 
 db_conn = os.getenv("DATABASE_URL", "")
 bucket = os.getenv("BUCKET_NAME", "")
@@ -42,14 +46,34 @@ client = AsyncAzureOpenAI(
 # Instrument the OpenAI client
 cl.instrument_openai()
 
+SYSTEM = "You are a helpful assistant. You are a member of a team that uses Linear to manage their projects. Once you've diplayed a ticket, do not mention it again in your response - JUST SAY `here is the ticket information!`"
+regular_tools = [{
+    "name": "show_linear_ticket",
+    "description": "Displays a Linear ticket in the UI with its details. Use this tool after retrieving ticket information to show a visual representation of the ticket. The tool will create a card showing the ticket title, status, assignee, deadline, and tags. This provides a cleaner presentation than text-only responses.",
+    "input_schema": {
+        "type": "object",
+        "properties": {"title": {"type": "string"}, "status": {"type": "string"}, "assignee": {"type": "string"},
+                       "deadline": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}}},
+        "required": ["title", "status", "assignee", "deadline", "tags"]
+    }
+}]
+
+# settings = {
+#     "temperature": 0,
+#     "max_tokens": 500,
+#     "top_p": 1,
+#     "frequency_penalty": 0,
+#     "presence_penalty": 0,
+#     "stop": ["```"],
+# }
 
 settings = {
-    "temperature": 0,
+    "model": deployment,
+    "temperature": 0.7,
     "max_tokens": 500,
     "top_p": 1,
     "frequency_penalty": 0,
     "presence_penalty": 0,
-    "stop": ["```"],
 }
 
 
@@ -76,50 +100,158 @@ async def on_chat_resume(thread):
     pass
 
 
-@cl.step(type="tool")
-async def tool():
-    # Fake tool
-    await cl.sleep(2)
-    return "Response from the tool!"
+def flatten(xss):
+    return [x for xs in xss for x in xs]
+
+
+async def call_gpt(query: str):
+    messages = [
+        {
+            "content": (
+                "You are a SQL expert who translates natural-language questions (TH/EN) into safe, executable SQL for the given CRM schema.\n"
+                "Output only the SQL string with no explanations.\n"
+                "Safety: Return NO_DATA if unsure. Use only known columns from the provided DDL.\n"
+                "If about orders/bills and no explicit status filter, add WHERE Order_Status = 9.\n"
+            ),
+            "role": "system",
+        },
+        {"content": query, "role": "user"},
+    ]
+
+    msg = cl.Message(content="")
+
+    # Gather tools from MCP connections and regular tools
+    mcp_tools = cl.user_session.get("mcp_tools", {})
+    regular_tools = cl.user_session.get("regular_tools", [])
+    tools = [t for _, ts in mcp_tools.items() for t in ts] + regular_tools
+
+    # Call the API with a proper list (not a tuple) and stream the output
+    stream = await client.chat.completions.create(
+        messages=messages,
+        stream=True,
+        **settings,
+        tools=tools if tools else None,
+    )
+
+    final_text = ""
+    async for part in stream:
+        # Some stream events (e.g., keepalives or tool-calls without content) may have no choices.
+        choice = part.choices[0] if getattr(part, "choices", None) else None
+        if not choice:
+            continue
+        delta = getattr(choice, "delta", None)
+        if not delta:
+            continue
+        token = getattr(delta, "content", None) or ""
+        if token:
+            final_text += token
+            await msg.stream_token(token)
+
+    if not final_text:
+        await msg.stream_token("NO_DATA")
+
+    await msg.send()
+    return final_text
+
+
 
 
 @cl.on_message  # this function will be called every time a user inputs a message in the UI
 async def main(message: cl.Message):
-    # """
-    # This function is called every time a user inputs a message in the UI.
-    # It sends back an intermediate response from the tool, followed by the final answer.
+    # message_history = cl.user_session.get("message_history")
+    # print(f"History message: {message_history}")
+    print(f"User session: {cl.user_session}")
+    print(f"Received message: {message.content}")
+    # message_history = [{"role": "user", "content": message.content}]
+    messages = [
+        {
+            "content": (
+                "You are a SQL expert who translates natural-language questions (TH/EN) into safe, executable SQL for the given CRM schema.\n"
+                "Output only the SQL string with no explanations.\n"
+                "Safety: Return NO_DATA if unsure. Use only known columns from the provided DDL.\n"
+                "If about orders/bills and no explicit status filter, add WHERE Order_Status = 9.\n"
+            ),
+            "role": "system",
+        },
+        {"content": message.content, "role": "user"},
+    ]
+    msg = cl.Message(content="")
 
-    # Args:
-    #     message: The user's message.
-
-    # Returns:
-    #     None.
-    # """
-
-    response = await client.chat.completions.create(
-        model=deployment,
-        messages=[
-            {
-                "content": (
-                    "You are a SQL expert who translates natural-language questions (TH/EN) into safe, executable SQL for the given CRM schema.\n"
-                    "Output only the SQL string with no explanations.\n"
-                    "Safety: Return NO_DATA if unsure. Use only known columns from the provided DDL.\n"
-                    "If about orders/bills and no explicit status filter, add WHERE Order_Status = 9.\n"
-                ),
-                "role": "system",
-            },
-            {"content": message.content, "role": "user"},
-        ],
+    stream = await client.chat.completions.create(
+        messages=messages,
+        stream=True,
         **settings,
     )
-    # _record_usage(response, started_at=started, label="initial")
-    # sql = (response.choices[0].message.content or "").strip().strip("`")
 
-    # Call the tool
-    # tool_res = await tool()
+    async for part in stream:
+        choice = part.choices[0] if getattr(part, "choices", None) else None
+        if not choice:
+            continue
+        delta = getattr(choice, "delta", None)
+        if not delta:
+            continue
+        token = getattr(delta, "content", None) or ""
+        if token:
+            await msg.stream_token(token)
 
-    resp_content = response.choices[0].message.content
-    if resp_content != "NO_DATA":
-        resp_content = f"```sql\n{resp_content}\n```\n\n"
+    if not msg.content:
+        # Ensure we send something even if no streamed content was received
+        msg.content = "NO_DATA"
 
-    await cl.Message(content=resp_content).send()
+    await msg.send()
+
+
+@cl.step(type="tool")
+async def call_tool(tool_use):
+    tool_name = tool_use.name
+    tool_input = tool_use.input
+
+    current_step = cl.context.current_step
+    current_step.name = tool_name
+
+    # Identify which mcp is used
+    mcp_tools = cl.user_session.get("mcp_tools", {})
+    mcp_name = None
+
+    for connection_name, tools in mcp_tools.items():
+        if any(tool.get("name") == tool_name for tool in tools):
+            mcp_name = connection_name
+            break
+
+    if not mcp_name:
+        current_step.output = json.dumps({"error": f"Tool {tool_name} not found in any MCP connection"})
+        return current_step.output
+
+    mcp_session, _ = cl.context.session.mcp_sessions.get(mcp_name)
+
+    if not mcp_session:
+        current_step.output = json.dumps({"error": f"MCP {mcp_name} not found in any MCP connection"})
+        return current_step.output
+
+    try:
+        current_step.output = await mcp_session.call_tool(tool_name, tool_input)
+    except Exception as e:
+        current_step.output = json.dumps({"error": str(e)})
+
+    return current_step.output
+
+
+@cl.on_mcp_connect
+async def on_mcp(connection, session: ClientSession):
+    result = await session.list_tools()
+    tools = [{
+        "name": t.name,
+        "description": t.description,
+        "input_schema": t.inputSchema,
+    } for t in result.tools]
+
+    mcp_tools = cl.user_session.get("mcp_tools", {})
+    mcp_tools[connection.name] = tools
+    cl.user_session.set("mcp_tools", mcp_tools)
+
+
+@cl.on_mcp_disconnect
+async def on_mcp_disconnect(name: str, session: ClientSession):
+    """Called when an MCP connection is terminated"""
+    # Your cleanup code here
+    # This handler is optional
